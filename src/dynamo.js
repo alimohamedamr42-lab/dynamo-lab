@@ -259,3 +259,179 @@ export function createDynamoRig(scene) {
   needleBar.position.y = 0.15;
   dynamoNeedlePivot.add(needleBar);
   root.add(dynamoNeedlePivot);
+  const waveHistory = [];
+
+  function update(dt, state) {
+    const freq = state.dynamoFreq || 1.2;
+    const turns = state.dynamoTurns || 100;
+    const isRectified = Boolean(state.dynamoRectified);
+    const paused = Boolean(state.dynamoPaused);
+
+    slipRingsGroup.visible = !isRectified;
+    splitRingGroup.visible = isRectified;
+
+    if (!paused) {
+      state.dynamoAngle = (state.dynamoAngle || 0) + dt * freq * Math.PI * 2 * 0.45;
+    }
+
+    const theta = state.dynamoAngle || 0;
+    rotorPivot.rotation.z = theta;
+
+    fieldArrows.forEach((fa, idx) => {
+      const shift = ((performance.now() * 0.0012 + fa.offset + idx * 0.07) % 1) - 0.5;
+      fa.cone.position.x = shift * 2.1;
+    });
+
+    const omega = 2 * Math.PI * freq;
+    const B = 0.35;
+    const A = 0.04;
+    const emfMax = turns * B * A * omega;
+    const rawCos = Math.cos(theta);
+    const signedWave = isRectified ? Math.abs(rawCos) : rawCos;
+    const emfInst = emfMax * signedWave;
+    const emfEff = emfMax * 0.7071;
+
+    const arrowScale = Math.min(1.3, 0.35 + Math.abs(rawCos) * 0.95);
+    arrowA.visible = Math.abs(rawCos) > 0.08;
+    arrowB.visible = Math.abs(rawCos) > 0.08;
+    arrowA.rotation.x = rawCos >= 0 ? Math.PI / 2 : -Math.PI / 2;
+    arrowB.rotation.x = rawCos >= 0 ? -Math.PI / 2 : Math.PI / 2;
+    arrowA.scale.setScalar(arrowScale);
+    arrowB.scale.setScalar(arrowScale);
+
+    const norm = emfMax > 0 ? emfInst / emfMax : 0;
+    bulbGlassMat.emissiveIntensity = 0.12 + Math.abs(norm) * 2.6;
+    dynamoNeedlePivot.rotation.z = -norm * 0.85;
+
+    if (!paused) {
+      waveHistory.push(norm);
+      if (waveHistory.length > 140) waveHistory.shift();
+    }
+
+    const deg = Math.round(((theta * 180) / Math.PI) % 360 + 360) % 360;
+    return { emfInst, emfMax, emfEff, deg, freq, turns, isRectified, paused, waveHistory };
+  }
+
+  return { root, update };
+}
+
+export function createDynamoBoardTexture(data) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = 768;
+  const ctx = canvas.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, 1600, 768);
+  grad.addColorStop(0, '#0f2922');
+  grad.addColorStop(1, '#091c18');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1600, 768);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(20, 20, 1560, 728);
+
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 42px sans-serif';
+  ctx.fillText('المولد الكهربائي (الدينامو) — منهج الفيزياء للثانوية العامة', 1530, 78);
+
+  ctx.fillStyle = '#93c5fd';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.fillText(
+    data.isRectified
+      ? 'نوع المبدّل: أسطوانة معدنية مشقوقة إلى نصفين (تيار موحد الاتجاه متغير الشدة)'
+      : 'نوع المبدّل: حلقتان معدنيتان منزلقان (تيار متردد جيبي)',
+    1530,
+    126
+  );
+
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fillRect(960, 165, 570, 535);
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(960, 165, 570, 535);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText('القانون:  EMF = N · B · A · ω · sin(θ)', 1500, 220);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(`EMF اللحظية:  ${data.emfInst.toFixed(1)} V`, 1500, 295);
+
+  ctx.fillStyle = '#4ade80';
+  ctx.fillText(`EMF العظمى (Max):  ${data.emfMax.toFixed(1)} V`, 1500, 360);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillText(`EMF الفعالة (Eff):  ${data.emfEff.toFixed(1)} V`, 1500, 425);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 27px sans-serif';
+  ctx.fillText(`التردد (f): ${data.freq.toFixed(1)} Hz   |   اللفات (N): ${data.turns}`, 1500, 495);
+
+  const isParallel = Math.abs(Math.cos((data.deg * Math.PI) / 180)) > 0.85;
+  const isPerp = Math.abs(Math.cos((data.deg * Math.PI) / 180)) < 0.2;
+  const statusText = isParallel
+    ? 'وضع الملف الآن: موازي للمجال ⟵ EMF نهاية عظمى!'
+    : isPerp
+    ? 'وضع الملف الآن: عمودي على المجال ⟵ EMF تساوي صفر!'
+    : 'وضع الملف الآن: مائل بزاوية ⟵ EMF لحظية متغيرة';
+
+  ctx.fillStyle = isParallel ? '#4ade80' : isPerp ? '#f87171' : '#fde047';
+  ctx.font = 'bold 25px sans-serif';
+  ctx.fillText(statusText, 1500, 565);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('تصميم عمرو علي — معمل الفيزياء التفاعلي 3D', 1500, 665);
+
+  const plotX = 70;
+  const plotY = 165;
+  const plotW = 840;
+  const plotH = 535;
+  const midY = plotY + plotH / 2;
+
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+  ctx.fillRect(plotX, plotY, plotW, plotH);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(plotX, plotY, plotW, plotH);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(plotX + 20, midY);
+  ctx.lineTo(plotX + plotW - 20, midY);
+  ctx.stroke();
+
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('+EMF max', plotX + 24, plotY + 36);
+  ctx.fillText('0 V', plotX + 24, midY - 10);
+  if (!data.isRectified) {
+    ctx.fillText('-EMF max', plotX + 24, plotY + plotH - 18);
+  }
+
+  const pts = data.waveHistory || [];
+  if (pts.length > 1) {
+    ctx.strokeStyle = data.isRectified ? '#4ade80' : '#facc15';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    const stepX = (plotW - 60) / 140;
+    pts.forEach((v, i) => {
+      const x = plotX + 30 + i * stepX;
+      const y = midY - v * (plotH * 0.4);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
